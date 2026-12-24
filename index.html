@@ -1477,6 +1477,106 @@
       updateNetworkStatus();
       onTableChange();
       renderAll();
+      initFirebaseRealtimeSync();
+    });
+
+    /* ===================== FIREBASE REALTIME SYNC (FIRESTORE) ===================== */
+    const FIREBASE_CONFIG = {
+      apiKey: "AIzaSyBknFKo61JP2OtcS1RafwF9nyPm_wL_w7A",
+      authDomain: "saveurs-abidjan.firebaseapp.com",
+      projectId: "saveurs-abidjan",
+      storageBucket: "saveurs-abidjan.firebasestorage.app",
+      messagingSenderId: "439537824459",
+      appId: "1:439537824459:web:3db1f28202d1a1bb5d614e"
+    };
+
+    let firebaseDb = null;
+    let firebaseSetDoc = null;
+    let firebaseDoc = null;
+    let firebaseOnSnapshot = null;
+    let isApplyingRemoteSync = false;
+
+    async function initFirebaseRealtimeSync() {
+      if (!navigator.onLine) return;
+      try {
+        const [{ initializeApp }, { getFirestore, doc, setDoc, onSnapshot }] = await Promise.all([
+          import("https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js"),
+          import("https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js")
+        ]);
+
+        const app = initializeApp(FIREBASE_CONFIG);
+        firebaseDb = getFirestore(app);
+        firebaseDoc = doc;
+        firebaseSetDoc = setDoc;
+        firebaseOnSnapshot = onSnapshot;
+
+        const stateRef = firebaseDoc(firebaseDb, "restaurants", "saveurs-abidjan");
+
+        firebaseOnSnapshot(stateRef, (snap) => {
+          if (!snap.exists()) return;
+          const remote = snap.data();
+          isApplyingRemoteSync = true;
+
+          if (Array.isArray(remote.menu) && remote.menu.length > 0) menu = remote.menu;
+          if (Array.isArray(remote.orders)) orders = remote.orders;
+          if (remote.tableTokens && typeof remote.tableTokens === "object") tableTokens = remote.tableTokens;
+          if (Array.isArray(remote.reviews)) reviews = remote.reviews;
+
+          try {
+            localStorage.setItem(STORAGE_MENU_KEY, JSON.stringify(menu));
+            localStorage.setItem(STORAGE_ORDERS_KEY, JSON.stringify(orders));
+            localStorage.setItem(STORAGE_TOKENS_KEY, JSON.stringify(tableTokens));
+            localStorage.setItem(STORAGE_REVIEWS_KEY, JSON.stringify(reviews));
+          } catch (e) {}
+
+          if (lastReceipt) {
+            const matched = orders.find(o => o.id === lastReceipt.id);
+            if (matched) {
+              lastReceipt = { ...matched };
+              try { localStorage.setItem(STORAGE_RECEIPT_KEY, JSON.stringify(lastReceipt)); } catch (e) {}
+            }
+          }
+
+          onTableChange();
+          renderAll();
+          isApplyingRemoteSync = false;
+        }, (err) => {
+          console.warn("Firestore listener error:", err);
+        });
+
+        // Push initial local state if remote has no orders yet
+        await pushStateToFirebase();
+        showToast("Synchronisation temps réel Firebase active !", "success");
+      } catch (err) {
+        console.warn("Firebase init skipped/error:", err);
+      }
+    }
+
+    async function pushStateToFirebase() {
+      if (isApplyingRemoteSync || !firebaseDb || !firebaseSetDoc || !firebaseDoc || !navigator.onLine) return;
+      try {
+        const stateRef = firebaseDoc(firebaseDb, "restaurants", "saveurs-abidjan");
+        await firebaseSetDoc(stateRef, {
+          menu,
+          orders,
+          tableTokens,
+          reviews,
+          updatedAt: Date.now()
+        }, { merge: true });
+      } catch (err) {
+        console.warn("Firestore push error:", err);
+      }
+    }
+
+    const _origSaveState = saveState;
+    saveState = function () {
+      _origSaveState();
+      pushStateToFirebase();
+    };
+
+    window.addEventListener("online", () => {
+      if (!firebaseDb) initFirebaseRealtimeSync();
+      else pushStateToFirebase();
     });
   </script>
 </body>
