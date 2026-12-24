@@ -12,9 +12,14 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
   <!-- QRCode.js -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <!-- jsQR for real-time QR scanning from camera -->
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <meta name="theme-color" content="#ea580c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <style>
     body {
-      font-family: 'Inter', sans-serif;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
       background-color: #fafaf9;
       color: #1c1917;
     }
@@ -40,6 +45,10 @@
       </div>
 
       <div class="flex items-center gap-2">
+        <span id="networkStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold">
+          <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          <span id="networkStatusText">En ligne</span>
+        </span>
         <span id="kitchenBadge" class="hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-orange-100 text-orange-700 text-xs font-extrabold">
           <i class="fa-solid fa-fire-burner"></i> <span id="kitchenCount">0</span>
         </span>
@@ -569,6 +578,8 @@
     let currentReviewRating = 5;
     let qrCodeInstance = null;
     let scannerStream = null;
+    let scannerAnimationFrame = null;
+    let scannerCanvas = null;
     let lastReadyAlertOrderId = null;
 
     function saveState() {
@@ -942,12 +953,14 @@
           scannerStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
           if (video) {
             video.srcObject = scannerStream;
+            video.setAttribute("playsinline", "true");
             await video.play();
           }
           if (fallback) fallback.classList.add("hidden");
+          startQrScanLoop();
         } catch (err) {
           if (fallback) fallback.classList.remove("hidden");
-          if (statusText) statusText.textContent = "Caméra inaccessible ici : utilisez le bouton de simulation ci-dessous.";
+          if (statusText) statusText.textContent = "Caméra refusée ou inaccessible : autorisez la caméra dans le navigateur ou utilisez la simulation.";
         }
       } else {
         if (fallback) fallback.classList.remove("hidden");
@@ -955,8 +968,40 @@
       }
     }
 
+    function startQrScanLoop() {
+      const video = document.getElementById("scannerVideo");
+      if (!video || typeof jsQR === "undefined") return;
+      if (!scannerCanvas) scannerCanvas = document.createElement("canvas");
+      const ctx = scannerCanvas.getContext("2d", { willReadFrequently: true });
+
+      const tick = () => {
+        if (!scannerStream) return;
+        if (video.readyState === video.HAVE_ENOUGH_DATA) {
+          scannerCanvas.width = video.videoWidth;
+          scannerCanvas.height = video.videoHeight;
+          ctx.drawImage(video, 0, 0, scannerCanvas.width, scannerCanvas.height);
+          const imageData = ctx.getImageData(0, 0, scannerCanvas.width, scannerCanvas.height);
+          const code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: "dontInvert" });
+          if (code && code.data) {
+            scannedMerchantCode = code.data;
+            renderMerchantScanStatus();
+            playNotificationBeep();
+            closeAppScanner();
+            showToast(`QR Code ${selectedProvider} détecté avec succès !`, "success");
+            return;
+          }
+        }
+        scannerAnimationFrame = requestAnimationFrame(tick);
+      };
+      scannerAnimationFrame = requestAnimationFrame(tick);
+    }
+
     function closeAppScanner() {
       document.getElementById("scannerModal").classList.add("hidden");
+      if (scannerAnimationFrame) {
+        cancelAnimationFrame(scannerAnimationFrame);
+        scannerAnimationFrame = null;
+      }
       if (scannerStream) {
         scannerStream.getTracks().forEach(t => t.stop());
         scannerStream = null;
@@ -1388,7 +1433,48 @@
       renderStars();
     }
 
+    /* ===================== OFFLINE / ONLINE STATUS & PWA ===================== */
+    function updateNetworkStatus() {
+      const badge = document.getElementById("networkStatusBadge");
+      const text = document.getElementById("networkStatusText");
+      if (!badge || !text) return;
+      if (navigator.onLine) {
+        badge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold";
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span><span id="networkStatusText">En ligne</span>`;
+      } else {
+        badge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold";
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span><span id="networkStatusText">Hors ligne</span>`;
+        showToast("Mode hors ligne actif : vos données sont sauvegardées localement.", "warning");
+      }
+    }
+
+    function registerInlinePwaManifest() {
+      try {
+        const manifest = {
+          name: "Saveurs d'Abidjan",
+          short_name: "Saveurs",
+          start_url: ".",
+          display: "standalone",
+          background_color: "#fafaf9",
+          theme_color: "#ea580c"
+        };
+        const blob = new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" });
+        const link = document.createElement("link");
+        link.rel = "manifest";
+        link.href = URL.createObjectURL(blob);
+        document.head.appendChild(link);
+      } catch (e) {}
+    }
+
+    window.addEventListener("online", () => {
+      updateNetworkStatus();
+      showToast("Connexion rétablie !", "success");
+    });
+    window.addEventListener("offline", updateNetworkStatus);
+
     window.addEventListener("DOMContentLoaded", () => {
+      registerInlinePwaManifest();
+      updateNetworkStatus();
       onTableChange();
       renderAll();
     });
